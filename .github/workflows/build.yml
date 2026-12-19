@@ -1,0 +1,69 @@
+name: Build APK and publish release
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write        # needed so the workflow can create the release
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Works whether you uploaded the project files themselves, or just the NavFix.zip file.
+      - name: Find the project
+        run: |
+          if [ -f settings.gradle ]; then
+            echo "PROJ=." >> "$GITHUB_ENV"
+          else
+            ZIP=$(ls *.zip 2>/dev/null | head -1 || true)
+            if [ -z "$ZIP" ]; then echo "No settings.gradle and no .zip found in the repo root"; exit 1; fi
+            mkdir -p proj && unzip -oq "$ZIP" -d proj -x ".github/*"
+            if [ ! -f proj/settings.gradle ]; then
+              SUB=$(dirname "$(find proj -name settings.gradle | head -1)")
+              cp -r "$SUB"/. proj/
+            fi
+            echo "PROJ=proj" >> "$GITHUB_ENV"
+          fi
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build APK
+        working-directory: ${{ env.PROJ }}
+        run: gradle assembleDebug --no-daemon
+
+      - name: Collect APK
+        run: |
+          APK=$(find "$PROJ" -name "app-debug.apk" | head -1)
+          if [ -z "$APK" ]; then echo "APK not found"; exit 1; fi
+          cp "$APK" NavFix.apk
+
+      - name: Keep a copy in the run page too
+        uses: actions/upload-artifact@v4
+        with:
+          name: NavFix-apk
+          path: NavFix.apk
+
+      - name: Publish on the Releases page
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: NavFix v${{ github.run_number }}
+          body: "Automatic build of commit ${{ github.sha }}"
+          files: NavFix.apk
+          make_latest: true
